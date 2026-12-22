@@ -1,20 +1,21 @@
 name: Supabase keep-awake
 
-# Pings the King Energy database twice a day so the free Supabase project
-# never goes 7 days without activity and gets auto-paused. Covers BOTH
-# King Energy and King Energy Office -- they share this one database.
-# Runs on GitHub's own computers, so it works even if the house PC is off.
+# Knocks on the King Energy database so the free Supabase project isn't paused for
+# low activity. Covers King Energy AND King Energy Office (they share this database).
+# Runs on GitHub's computers, so the house PC can be off.
 #
-# Also writes one line to a log file and commits it. Two reasons:
-# 1) proof it actually ran.
-# 2) GitHub turns OFF a scheduled workflow if a repo gets no commits for
-#    60 days -- this tiny daily commit keeps that from ever happening.
+# 4 runs a day x 5 knocks. Each knock updates a date in the "keepalive" table through
+# keepalive_ping() and must get HTTP 200. (The first version read a private table and
+# only ever got 401 "refused"; Supabase still sent a pause warning on 2026-12-22.)
+# If most knocks fail, the run fails, so GitHub shows a red X and can email the owner.
+#
+# Once a day it also commits one line to a log: GitHub switches off scheduled jobs in
+# repos that get no commits for 60 days.
 
 on:
   schedule:
-    - cron: "10 13 * * *"  # ~8-9am US Eastern
-    - cron: "10 1 * * *"   # ~8-9pm US Eastern -- Supabase asks for "a few
-                          # requests each day", not just one
+    - cron: "10 13 * * *" # morning US Eastern; this run also writes the log line
+    - cron: "10 1,7,19 * * *"
   workflow_dispatch: {}
 
 permissions:
@@ -26,26 +27,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Ping the database
+      - name: Knock on the database
         id: ping
-        run: |
-          code=$(curl -s -o /dev/null -w "%{http_code}" \
-            "https://qkgmhgmfgnbkonnnotzh.supabase.co/rest/v1/tasks?select=id&limit=1" \
-            -H "apikey: ${SUPABASE_ANON_KEY}")
-          echo "http_code=$code" >> "$GITHUB_OUTPUT"
-          echo "Supabase answered with HTTP $code (401/403 also counts -- it means the database woke up and answered)"
         env:
-          # This is the app's public key -- already sitting in plain sight
-          # inside the live app's own config.js. Not a secret.
-          SUPABASE_ANON_KEY: sb_publishable_Dfbsh_SSdzIqZ_RXICUuPg_kYDUu-PJ
+          SUPABASE_URL: https://qkgmhgmfgnbkonnnotzh.supabase.co
+          # The site's public key, already visible in its own config.js. Not a secret.
+          SUPABASE_KEY: sb_publishable_Dfbsh_SSdzIqZ_RXICUuPg_kYDUu-PJ
+        run: |
+          ok=0
+          for i in 1 2 3 4 5; do
+            code=$(curl -s -m 30 -o /dev/null -w "%{http_code}" -X POST "$SUPABASE_URL/rest/v1/rpc/keepalive_ping" \
+              -H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json" -d '{}' || true)
+            echo "knock $i: HTTP $code"
+            if [ "$code" = "200" ]; then ok=$((ok+1)); fi
+            sleep 15
+          done
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
 
-      - name: Record it and commit
+      - name: Write the daily log line
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '10 13 * * *'
         run: |
           mkdir -p .github/keepalive
-          echo "$(date -u +'%Y-%m-%d %H:%M:%S UTC')  HTTP ${{ steps.ping.outputs.http_code }}" >> .github/keepalive/keepalive-log.txt
-          tail -n 365 .github/keepalive/keepalive-log.txt > .github/keepalive/keepalive-log.tmp && mv .github/keepalive/keepalive-log.tmp .github/keepalive/keepalive-log.txt
+          log=.github/keepalive/keepalive-log.txt
+          echo "$(date -u +'%Y-%m-%d %H:%M:%S UTC')  ${{ steps.ping.outputs.ok }} of 5 knocks answered 200" >> "$log"
+          tail -n 365 "$log" > "$log.tmp" && mv "$log.tmp" "$log"
           git config user.name "keepalive-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add .github/keepalive/keepalive-log.txt
+          git add "$log"
           git commit -m "keepalive: daily Supabase ping" || echo "nothing to commit"
           git push
+
+      - name: Fail loudly if the database didn't answer
+        run: |
+          echo "${{ steps.ping.outputs.ok }} of 5 knocks worked"
+          [ "${{ steps.ping.outputs.ok }}" -ge 3 ]
