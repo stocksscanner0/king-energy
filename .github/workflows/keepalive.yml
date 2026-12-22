@@ -16,6 +16,8 @@ on:
   schedule:
     - cron: "10 13 * * *" # morning US Eastern; this run also writes the log line
     - cron: "10 1,7,19 * * *"
+  push: # test itself whenever this file is changed
+    paths: [".github/workflows/keepalive.yml"]
   workflow_dispatch: {}
 
 permissions:
@@ -45,7 +47,7 @@ jobs:
           echo "ok=$ok" >> "$GITHUB_OUTPUT"
 
       - name: Write the daily log line
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '10 13 * * *'
+        if: github.event_name != 'schedule' ||github.event.schedule == '10 13 * * *'
         run: |
           mkdir -p .github/keepalive
           log=.github/keepalive/keepalive-log.txt
